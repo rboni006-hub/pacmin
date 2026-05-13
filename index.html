@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2-Player Pac-Man Duel with Real Chasing Ghosts</title>
+    <style>
+        body {
+            background-color: #111;
+            color: #fff;
+            font-family: sans-serif;
+            text-align: center;
+            margin: 0;
+            padding: 20px;
+        }
+        .scoreboard {
+            display: flex;
+            justify-content: center;
+            gap: 40px;
+            font-size: 24px;
+            margin-bottom: 10px;
+        }
+        .p1 { color: #00ffcc; }
+        .p2 { color: #ff3366; }
+        canvas {
+            border: 4px solid #333;
+            background-color: #000;
+            display: block;
+            margin: 0 auto;
+        }
+        .controls {
+            margin-top: 15px;
+            font-size: 14px;
+            color: #aaa;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>Pac-Man Duel</h1>
+    
+    <div class="scoreboard">
+        <div class="p1">Player 1 (WASD): <span id="p1-match">0</span>/5 <br><small>Game Score: <span id="p1-score">0</span></small></div>
+        <div class="p2">Player 2 (Arrows): <span id="p2-match">0</span>/5 <br><small>Game Score: <span id="p2-score">0</span></small></div>
+    </div>
+
+    <canvas id="gameCanvas" width="576" height="576"></canvas>
+
+    <div class="controls">
+        <p>Eat dots for 10pts. Eat Power Pellets (large flashing dots) to power up!</p>
+        <p>When powered up, you turn <strong>White</strong> and can eat your opponent AND ghosts!</p>
+        <p>Beware! Ghosts now hunt you down through the corridors at high speeds!</p>
+    </div>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+
+        const TILE_SIZE = 32;
+        const GRID_SIZE = 18;
+
+        let matchP1 = 0;
+        let matchP2 = 0;
+
+        // Map layout: 1 = Wall, 0 = Dot, 2 = Power Pellet, 3 = Empty Space
+        const mapTemplate = [
+            [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+            [1,2,0,0,0,0,0,0,1,1,0,0,0,0,0,0,2,1],
+            [1,0,1,1,0,1,1,0,1,1,0,1,1,0,1,1,0,1],
+            [1,0,1,1,0,1,1,0,1,1,0,1,1,0,1,1,0,1],
+            [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+            [1,0,1,1,0,1,0,1,1,1,1,0,1,0,1,1,0,1],
+            [1,0,0,0,0,1,0,0,1,1,0,0,1,0,0,0,0,1],
+            [1,1,1,1,0,1,1,3,1,1,3,1,1,0,1,1,1,1],
+            [3,3,3,1,0,1,3,3,3,3,3,3,1,0,1,3,3,3],
+            [1,1,1,1,0,1,3,1,1,1,1,3,1,0,1,1,1,1],
+            [1,3,0,0,0,3,3,1,3,3,1,3,3,0,0,0,3,1],
+            [1,1,1,1,0,1,3,1,1,1,1,3,1,0,1,1,1,1],
+            [3,3,3,1,0,1,3,3,3,3,3,3,1,0,1,3,3,3],
+            [1,1,1,1,0,1,3,1,1,1,1,3,1,0,1,1,1,1],
+            [1,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,1],
+            [1,0,1,1,0,1,1,0,1,1,0,1,1,0,1,1,0,1],
+            [1,2,0,1,0,0,0,0,3,3,0,0,0,0,1,0,2,1],
+            [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+        ];
+
+        let currentMap = [];
+        let totalDots = 0;
+
+        let p1, p2, ghosts;
+        let gameOver = false;
+        let pelletFlashTimer = 0;
+
+        class Player {
+            constructor(x, y, color, controls) {
+                this.startX = x;
+                this.startY = y;
+                this.x = x * TILE_SIZE + TILE_SIZE / 2;
+                this.y = y * TILE_SIZE + TILE_SIZE / 2;
+                this.radius = TILE_SIZE / 2 - 4;
+                this.baseColor = color;
+                this.controls = controls;
+                this.score = 0;
+                this.speed = 2; // Matches intersection logic calculations
+                this.dirX = 0;
+                this.dirY = 0;
+                this.nextDirX = 0;
+                this.nextDirY = 0;
+                this.powerTimer = 0;
+                this.isDead = false;
+            }
+
+            resetPosition() {
+                this.x = this.startX * TILE_SIZE + TILE_SIZE / 2;
+                this.y = this.startY * TILE_SIZE + TILE_SIZE / 2;
+                this.dirX = 0;
+                this.dirY = 0;
+                this.nextDirX = 0;
+                this.nextDirY = 0;
+                this.isDead = false;
+            }
+
+            update() {
+                if (this.isDead) return;
+                if (this.powerTimer > 0) this.powerTimer--;
+
+                // Precise pixel grid intersection check
+                if ((this.x - TILE_SIZE / 2) % TILE_SIZE === 0 && (this.y - TILE_SIZE / 2) % TILE_SIZE === 0) {
+                    let currentTileX = Math.floor(this.x / TILE_SIZE);
+                    let currentTileY = Math.floor(this.y / TILE_SIZE);
+
+                    let checkX = (currentTileX + this.nextDirX + GRID_SIZE) % GRID_SIZE;
+                    let checkY = (currentTileY + this.nextDirY + GRID_SIZE) % GRID_SIZE;
+
+                    if (currentMap[checkY][checkX] !== 1) {
+                        this.dirX = this.nextDirX;
+                        this.dirY = this.nextDirY;
+                    }
+                }
+
+                this.x += this.dirX * this.speed;
+                this.y += this.dirY * this.speed;
+
+                // Border Wrap-around map features
+                if (this.x < 0) this.x = canvas.width - TILE_SIZE / 2;
+                if (this.x > canvas.width) this.x = TILE_SIZE / 2;
+                if (this.y < 0) this.y = canvas.height - TILE_SIZE / 2;
+                if (this.y > canvas.height) this.y = TILE_SIZE / 2;
+
+                let currentTileX = Math.floor(this.x / TILE_SIZE);
+                let currentTileY = Math.floor(this.y / TILE_SIZE);
+                
+                if ((this.x - TILE_SIZE / 2) % TILE_SIZE === 0 && (this.y - TILE_SIZE / 2) % TILE_SIZE === 0) {
+                    let frontX = (currentTileX + this.dirX + GRID_SIZE) % GRID_SIZE;
+                    let frontY = (currentTileY + this.dirY + GRID_SIZE) % GRID_SIZE;
+                    if (currentMap[frontY][frontX] === 1) {
+                        this.dirX = 0;
+                        this.dirY = 0;
+                    }
+
+                    let cell = currentMap[currentTileY][currentTileX];
+                    if (cell === 0) {
+                        currentMap[currentTileY][currentTileX] = 3;
+                        this.score += 10;
+                        totalDots--;
+                    } else if (cell === 2) {
+                        currentMap[currentTileY][currentTileX] = 3;
+                        this.score += 50;
+                        this.powerTimer = 400;
+                        totalDots--;
+                    }
+                }
+            }
+
+            draw() {
+                if (this.isDead) return;
+                ctx.beginPath();
+                ctx.fillStyle = this.powerTimer > 0 ? "#ffffff" : this.baseColor;
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.closePath();
+            }
+        }
+
+        class Ghost {
+            constructor(x, y, color) {
+                this.startX = x;
+                this.startY = y;
+                this.x = x * TILE_SIZE + TILE_SIZE / 2;
+                this.y = y * TILE_SIZE + TILE_SIZE / 2;
+                this.baseColor = color;
+                this.speed = 2; // Increased speed - perfectly divides TILE_SIZE (32) to prevent wall clipping
+                this.dirX = 0;
+                this.dirY = -1;
+                this.radius = TILE_SIZE / 2 - 4;
+            }
+
+            resetPosition() {
+                this.x = this.startX * TILE_SIZE + TILE_SIZE / 2;
+                this.y = this.startY * TILE_SIZE + TILE_SIZE / 2;
+                this.dirX = 0;
+                this.dirY = -1;
+            }
+
+            update() {
+                // Ensure AI evaluations only occur perfectly centered on tiles to respect walls 
+                if ((this.x - TILE_SIZE / 2) % TILE_SIZE === 0 && (this.y - TILE_SIZE / 2) % TILE_SIZE === 0) {
+                    let currentTileX = Math.floor(this.x / TILE_SIZE);
+                    let currentTileY = Math.floor(this.y / TILE_SIZE);
+
+                    // Choose closest active threat target
+                    let target = null;
+                    let minDist = Infinity;
+                    [p1, p2].forEach(p => {
+                        if (!p.isDead) {
+                            let d = Math.hypot(p.x - this.x, p.y - this.y);
+                            if (d < minDist) {
+                                minDist = d;
+                                target = p;
+                            }
+                        }
+                    });
+
+                    let options = [];
+                    const directions = [
+                        {x: 0, y: -1}, {x: -1, y: 0}, {x: 0, y: 1}, {x: 1, y: 0}
+                    ];
+
+                    directions.forEach(dir => {
+                        // Prevent the ghost from instantly backtracking/reversing into itself
+                        if (dir.x === -this.dirX && dir.y === -this.dirY) return;
+
+                        let nextX = (currentTileX + dir.x + GRID_SIZE) % GRID_SIZE;
+                        let nextY = (currentTileY + dir.y + GRID_SIZE) % GRID_SIZE;
+                        
+                        // Strict wall collision logic mapping
+                        if (currentMap[nextY][nextX] !== 1) {
+                            options.push(dir);
+                        }
+                    });
+
+                    if (options.length === 0) {
+                        options.push({x: -this.dirX, y: -this.dirY});
+                    }
+
+                    // Tile-by-tile corridor tracking matrix pathing calculation
+                    let bestDir = options[0];
+                    if (target) {
+                        let bestDist = Infinity;
+                        options.forEach(dir => {
+                            let nextTileX = currentTileX + dir.x;
+                            let nextTileY = currentTileY + dir.y;
+                            
+                            // Absolute geometric distance calculation to target destination
+                            let targetTileX = Math.floor(target.x / TILE_SIZE);
+                            let targetTileY = Math.floor(target.y / TILE_SIZE);
+                            let distToTarget = Math.hypot(nextTileX - targetTileX, nextTileY - targetTileY);
+                            
+                            if (distToTarget < bestDist) {
+                                bestDist = distToTarget;
+                                bestDir = dir;
+                            }
+                        });
+                    } else {
+                        bestDir = options[Math.floor(Math.random() * options.length)];
+                    }
+
+                    this.dirX = bestDir.x;
+                    this.dirY = bestDir.y;
+                }
+
+                this.x += this.dirX * this.speed;
+                this.y += this.dirY * this.speed;
+            }
+
+            draw() {
+                ctx.beginPath();
+                ctx.fillStyle = (p1.powerTimer > 0 || p2.powerTimer > 0) ? "#1f1fff" : this.baseColor;
+                ctx.arc(this.x, this.y, this.radius, Math.PI, 0, false);
+                ctx.lineTo(this.x + this.radius, this.y + this.radius);
+                ctx.lineTo(this.x - this.radius, this.y + this.radius);
+                ctx.fill();
+                ctx.closePath();
+            }
+        }
+
+        function initRound() {
+            currentMap = mapTemplate.map(row => [...row]);
+            totalDots = 0;
+            
+            for (let r = 0; r < GRID_SIZE; r++) {
+                for (let c = 0; c < GRID_SIZE; c++) {
+                    if (currentMap[r][c] === 0 || currentMap[r][c] === 2) {
+                        totalDots++;
+                    }
+                }
+            }
+
+            if (!p1) {
+                p1 = new Player(1, 10, "#00ffcc", { up: 'w', left: 'a', down: 's', right: 'd' });
+                p2 = new Player(16, 10, "#ff3366", { up: 'arrowup', left: 'arrowleft', down: 'arrowdown', right: 'arrowright' });
+                ghosts = [
+                    new Ghost(8, 5, "#ff0000"), 
+                    new Ghost(9, 5, "#ffb852")  
+                ];
+            } else {
+                p1.resetPosition();
+                p2.resetPosition();
+                ghosts.forEach(g => g.resetPosition());
+                p1.score = 0;
+                p2.score = 0;
+                p1.powerTimer = 0;
+                p2.powerTimer = 0;
+            }
+            
+            document.getElementById("p1-score").innerText = p1.score;
+            document.getElementById("p2-score").innerText = p2.score;
+            gameOver = false;
+        }
+
+        function checkCollisions() {
+            let pvpDist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+            if (!p1.isDead && !p2.isDead && pvpDist < p1.radius + p2.radius) {
+                if (p1.powerTimer > 0 && p2.powerTimer === 0) {
+                    p1.score += 200;
+                    p2.isDead = true;
+                    endRound("Player 1 ate Player 2!");
+                    return;
+                } else if (p2.powerTimer > 0 && p1.powerTimer === 0) {
+                    p2.score += 200;
+                    p1.isDead = true;
+                    endRound("Player 2 ate Player 1!");
+                    return;
+                }
+            }
+
+            ghosts.forEach(ghost => {
+                [p1, p2].forEach(p => {
+                    if (p.isDead) return;
+                    let gDist = Math.hypot(p.x - ghost.x, p.y - ghost.y);
+                    if (gDist < p.radius + ghost.radius) {
+                        if (p.powerTimer > 0) {
+                            p.score += 100;
+                            ghost.resetPosition();
+                        } else {
+                            p.isDead = true;
+                            if (p1.isDead && p2.isDead) {
+                                endRound("Both players were destroyed by ghosts!");
+                            } else {
+                                endRound(`${p === p1 ? 'Player 1' : 'Player 2'} was eaten by a ghost!`);
+                            }
+                        }
+                    }
+                });
+            });
+        }
+
+        function endRound(reason) {
+            gameOver = true;
+            
+            let winner = "";
+            if (p1.score > p2.score) {
+                matchP1++;
+                winner = "Player 1 wins the round!";
+            } else if (p2.score > p1.score) {
+                matchP2++;
+                winner = "Player 2 wins the round!";
+            } else {
+                winner = "It's a tie round!";
+            }
+
+            document.getElementById("p1-match").innerText = matchP1;
+            document.getElementById("p2-match").innerText = matchP2;
+
+            setTimeout(() => {
+                if (matchP1 >= 5) {
+                    alert(`${winner}\n\nPLAYER 1 WINS THE MATCH!`);
+                    resetMatch();
+                } else if (matchP2 >= 5) {
+                    alert(`${winner}\n\nPLAYER 2 WINS THE MATCH!`);
+                    resetMatch();
+                } else {
+                    alert(`${reason}\n${winner}\n\nStarting next round...`);
+                    initRound();
+                }
+            }, 100);
+        }
+
+        function resetMatch() {
+            matchP1 = 0;
+            matchP2 = 0;
+            document.getElementById("p1-match").innerText = "0";
+            document.getElementById("p2-match").innerText = "0";
+            initRound();
+        }
+
+        window.addEventListener("keydown", e => {
+            let key = e.key.toLowerCase();
+            
+            if (key === p1.controls.up) { p1.nextDirX = 0; p1.nextDirY = -1; }
+            if (key === p1.controls.left) { p1.nextDirX = -1; p1.nextDirY = 0; }
+            if (key === p1.controls.down) { p1.nextDirX = 0; p1.nextDirY = 1; }
+            if (key === p1.controls.right) { p1.nextDirX = 1; p1.nextDirY = 0; }
+
+            if (key === p2.controls.up) { p2.nextDirX = 0; p2.nextDirY = -1; }
+            if (key === p2.controls.left) { p2.nextDirX = -1; p2.nextDirY = 0; }
+            if (key === p2.controls.down) { p2.nextDirX = 0; p2.nextDirY = 1; }
+            if (key === p2.controls.right) { p2.nextDirX = 1; p2.nextDirY = 0; }
+            
+            if(["arrowup","arrowdown","arrowleft","arrowright"].includes(key)) {
+                e.preventDefault();
+            }
+        });
+
+        function drawMap() {
+            pelletFlashTimer++;
+            for (let r = 0; r < GRID_SIZE; r++) {
+                for (let c = 0; c < GRID_SIZE; c++) {
+                    let tile = currentMap[r][c];
+                    if (tile === 1) {
+                        ctx.fillStyle = "#1919a1";
+                        ctx.fillRect(c * TILE_SIZE, r * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+                    } else if (tile === 0) {
+                        ctx.fillStyle = "#ffb8ae";
+                        ctx.beginPath();
+                        ctx.arc(c * TILE_SIZE + TILE_SIZE/2, r * TILE_SIZE + TILE_SIZE/2, 3, 0, Math.PI * 2);
+                        ctx.fill();
+                    } else if (tile === 2) {
+                        if (Math.floor(pelletFlashTimer / 15) % 2 === 0) {
+                            ctx.fillStyle = "#ffb8ae";
+                            ctx.beginPath();
+                            ctx.arc(c * TILE_SIZE + TILE_SIZE/2, r * TILE_SIZE + TILE_SIZE/2, 7, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+                    }
+                }
+            }
+        }
+
+        function gameLoop() {
+            if (!gameOver) {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                p1.update();
+                p2.update();
+                ghosts.forEach(g => g.update());
+                
+                checkCollisions();
+
+                drawMap();
+                p1.draw();
+                p2.draw();
+                ghosts.forEach(g => g.draw());
+
+                document.getElementById("p1-score").innerText = p1.score;
+                document.getElementById("p2-score").innerText = p2.score;
+
+                if (totalDots <= 0 && !gameOver) {
+                    endRound("All dots eaten!");
+                }
+            }
+            requestAnimationFrame(gameLoop);
+        }
+
+        initRound();
+        gameLoop();
+    </script>
+</body>
+</html>
